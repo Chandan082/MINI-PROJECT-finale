@@ -19,6 +19,18 @@ const isValidEmail = (email) => {
     );
 };
 
+// --- Helper: Convert DataURI to Blob (For sending image to server) ---
+const dataURItoBlob = (dataURI) => {
+  const byteString = atob(dataURI.split(',')[1]);
+  const mimeString = dataURI.split(',')[0].split(':')[1].split(';')[0];
+  const ab = new ArrayBuffer(byteString.length);
+  const ia = new Uint8Array(ab);
+  for (let i = 0; i < byteString.length; i++) {
+    ia[i] = byteString.charCodeAt(i);
+  }
+  return new Blob([ab], { type: mimeString });
+};
+
 // --- Dark Diamond Background ---
 const DarkDiamondBackground = ({ children }) => (
   <div className="min-h-screen bg-dark-900 text-slate-200 relative overflow-hidden font-body selection:bg-neon-500 selection:text-black">
@@ -56,7 +68,7 @@ const MainHeader = ({ onLogout }) => (
 function App() {
   const [currentView, setCurrentView] = useState('login');
   const [userRole, setUserRole] = useState('user');
-  const [complaints, setComplaints] = useState(() => JSON.parse(localStorage.getItem("complaints_db") || "[]"));
+  const [complaints, setComplaints] = useState([]);
 
   // Login State
   const [loginData, setLoginData] = useState({ email: '', mobile: '', password: '' });
@@ -64,13 +76,33 @@ function App() {
   // Complaint/Admin Upload State
   const [nameDetails, setNameDetails] = useState({ firstName: '', lastName: '' });
   const [location, setLocation] = useState(null);
-  const [photo, setPhoto] = useState(null);
-  const [adminNote, setAdminNote] = useState(''); // New for admin
+  const [photo, setPhoto] = useState(null); // Stores Base64 for preview
+  const [adminNote, setAdminNote] = useState('');
   const [isLoading, setIsLoading] = useState(false);
 
+  // Fetch reports from server when dashboard mounts
   useEffect(() => {
-    localStorage.setItem("complaints_db", JSON.stringify(complaints));
-  }, [complaints]);
+    if (currentView === 'host-dashboard') {
+        fetch('http://localhost:5000/all-reports')
+            .then(res => res.json())
+            .then(data => {
+                if(data.success) {
+                    // Map backend data format to frontend format if necessary
+                    const formatted = data.reports.map(r => ({
+                        id: r._id,
+                        timestamp: new Date(r.createdAt).toLocaleDateString(),
+                        type: 'complaint',
+                        user: { firstName: r.username, lastName: '' },
+                        location: { lat: r.latitude, lng: r.longitude },
+                        photo: `http://localhost:5000/uploads/${r.image}`, // Ensure server serves static files
+                        note: r.full_address
+                    }));
+                    setComplaints(formatted);
+                }
+            })
+            .catch(err => console.error("Failed to fetch reports", err));
+    }
+  }, [currentView]);
 
   // --- Handlers ---
   const handleLogin = (e) => {
@@ -111,35 +143,62 @@ function App() {
     }
   };
 
-  const handleSubmit = (isAdmin = false) => {
+  const handleSubmit = async (isAdmin = false) => {
     if(!isAdmin && !nameDetails.firstName) return alert("Name is required");
     if(!photo) return alert("Photo is required");
 
     setIsLoading(true);
-    setTimeout(() => {
-      const newEntry = {
-        id: Date.now(),
-        timestamp: new Date().toLocaleDateString(),
-        type: isAdmin ? 'admin-post' : 'complaint',
-        user: isAdmin ? { firstName: 'ADMIN', lastName: 'HOST' } : nameDetails,
-        contact: { email: loginData.email },
-        location: location,
-        photo: photo,
-        note: isAdmin ? adminNote : 'User Report'
-      };
-      setComplaints([newEntry, ...complaints]);
-      setIsLoading(false);
-      
-      // Reset logic
-      if(isAdmin) {
-        alert("Admin Post Uploaded Successfully!");
-        setPhoto(null);
-        setAdminNote('');
-        setLocation(null);
-      } else {
-        setCurrentView('success');
-      }
-    }, 1500);
+
+    // Prepare FormData for the Backend
+    const formData = new FormData();
+    
+    if (isAdmin) {
+        // Handle Admin Post logic if backend supports it (Not fully defined in backend snippet, mimicking behavior)
+        alert("Admin posting not fully connected to backend yet.");
+        setIsLoading(false);
+        return;
+    } else {
+        // Standard User Report
+        formData.append("username", `${nameDetails.firstName} ${nameDetails.lastName}`);
+        formData.append("phone", loginData.mobile);
+        formData.append("email", loginData.email);
+        // Using login email as admin_email so the user receives the confirmation for testing
+        formData.append("admin_email", loginData.email); 
+        formData.append("full_address", location ? `Lat: ${location.lat}, Lng: ${location.lng}` : "GPS Location");
+        formData.append("latitude", location ? location.lat : 0);
+        formData.append("longitude", location ? location.lng : 0);
+        
+        // Convert Base64 photo to Blob to act like a file upload
+        const imageBlob = dataURItoBlob(photo);
+        formData.append("image", imageBlob, "report.jpg");
+    }
+
+    try {
+        const response = await fetch("http://localhost:5000/submit", {
+            method: "POST",
+            body: formData,
+        });
+
+        // The backend redirects, but in React we prefer JSON. 
+        // If the backend returns a redirect (302), fetch follows it transparently.
+        // If the backend returns success, we switch view.
+        
+        if (response.ok) {
+            setIsLoading(false);
+            setCurrentView('success');
+            // Reset fields
+            setPhoto(null);
+            setLocation(null);
+        } else {
+            alert("Server Error: Could not submit report.");
+            setIsLoading(false);
+        }
+
+    } catch (error) {
+        console.error("Submission error:", error);
+        alert("Network Error: Ensure backend server is running on port 5000");
+        setIsLoading(false);
+    }
   };
 
   const handleLogout = () => {
@@ -153,7 +212,7 @@ function App() {
 
   // --- VIEWS ---
 
-  // 1. LOGIN VIEW (Dark, Diamond, Enhanced Animation)
+  // 1. LOGIN VIEW
   if (currentView === 'login') {
     return (
       <DarkDiamondBackground>
@@ -225,7 +284,7 @@ function App() {
     );
   }
 
-  // 2. USER DASHBOARD (Adapted for Dark Mode)
+  // 2. USER DASHBOARD
   if (currentView === 'user-dashboard') {
     return (
       <DarkDiamondBackground>
@@ -269,9 +328,9 @@ function App() {
             <button 
                onClick={() => handleSubmit(false)}
                disabled={isLoading}
-               className="w-full py-4 bg-gradient-to-r from-neon-500 to-cyan-600 text-white font-bold rounded-xl shadow-lg shadow-neon-500/20 hover:shadow-neon-500/40 transform active:scale-95 transition-all"
+               className="w-full py-4 bg-gradient-to-r from-neon-500 to-cyan-600 text-white font-bold rounded-xl shadow-lg shadow-neon-500/20 hover:shadow-neon-500/40 transform active:scale-95 transition-all flex justify-center items-center"
             >
-              {isLoading ? 'Uploading...' : 'Submit Report'}
+              {isLoading ? <div className="w-6 h-6 border-2 border-white border-t-transparent rounded-full animate-spin"></div> : 'Submit Report'}
             </button>
           </div>
         </div>
@@ -289,7 +348,7 @@ function App() {
                 <svg className="w-12 h-12 text-green-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" d="M5 13l4 4L19 7" /></svg>
              </div>
              <h2 className="text-3xl font-bold text-white mb-2">Report Sent!</h2>
-             <p className="text-slate-400 mb-8">Thank you for helping us keep the environment clean.</p>
+             <p className="text-slate-400 mb-8">An email confirmation has been sent to {loginData.email}</p>
              <button onClick={handleLogout} className="w-full py-3 bg-white text-dark-900 rounded-xl font-bold hover:bg-slate-200 transition-colors">
                Back to Home
              </button>
@@ -299,7 +358,7 @@ function App() {
     );
   }
 
-  // 4. HOST DASHBOARD (Admin Upload + Grid)
+  // 4. HOST DASHBOARD
   if (currentView === 'host-dashboard') {
     return (
       <DarkDiamondBackground>
@@ -307,46 +366,17 @@ function App() {
         
         <div className="pt-32 pb-12 px-6 max-w-7xl mx-auto">
           
-          {/* --- ADMIN UPLOAD SECTION --- */}
-          <div className="mb-12 bg-dark-800/60 backdrop-blur-md rounded-2xl p-6 border border-neon-500/30 shadow-[0_0_15px_rgba(34,211,238,0.1)]">
-            <h3 className="text-xl font-brand text-neon-400 mb-4 flex items-center gap-2">
-              <Icons.Plus /> Create Admin Post
-            </h3>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="relative h-full min-h-[100px]">
-                <input type="file" accept="image/*" onChange={handlePhotoUpload} className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10" />
-                 <div className={`w-full h-full rounded-xl flex items-center justify-center overflow-hidden border border-dashed ${photo ? 'border-neon-500' : 'border-slate-600 bg-dark-900'}`}>
-                    {photo ? <img src={photo} className="h-full w-full object-cover" /> : <span className="text-slate-500 text-sm">Upload Image</span>}
-                 </div>
-              </div>
-              <div className="flex flex-col gap-3">
-                 <textarea 
-                    className="flex-1 rounded-xl bg-dark-900 border border-slate-700 p-3 text-white text-sm focus:border-neon-400 outline-none resize-none" 
-                    placeholder="Write an announcement or update..."
-                    value={adminNote} onChange={e => setAdminNote(e.target.value)}
-                 />
-                 <button onClick={getLocation} className="text-xs text-neon-400 border border-neon-400/30 rounded px-2 py-1 w-fit hover:bg-neon-400/10">
-                   {location ? 'Location Attached' : '+ Attach Location'}
-                 </button>
-              </div>
-              <div className="flex items-center justify-center">
-                <button onClick={() => handleSubmit(true)} disabled={isLoading} className="w-full h-full max-h-[100px] bg-neon-600 hover:bg-neon-500 text-white font-bold rounded-xl transition-colors">
-                  {isLoading ? 'Posting...' : 'Post Update'}
-                </button>
-              </div>
-            </div>
-          </div>
-
           <div className="text-center mb-12">
-            <h2 className="text-3xl font-light text-slate-300">Live Feed</h2>
+            <h2 className="text-3xl font-light text-slate-300">Live Reports Feed</h2>
             <div className="h-1 w-24 bg-neon-500 mx-auto mt-4 rounded-full"></div>
+            <p className="text-slate-500 mt-2">Data fetched from server</p>
           </div>
 
           {/* Grid Layout */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-8">
             {complaints.length === 0 ? (
               <div className="col-span-full text-center py-20 opacity-50">
-                 <p className="text-2xl font-brand text-slate-500">No activity yet...</p>
+                 <p className="text-2xl font-brand text-slate-500">No reports found in database.</p>
               </div>
             ) : (
               complaints.map((c, index) => (
@@ -354,13 +384,12 @@ function App() {
                   
                   {/* Image Area */}
                   <div className="h-56 overflow-hidden relative">
-                    <img src={c.photo} alt="Post" className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-700" />
+                    <img src={c.photo} alt="Post" className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-700" 
+                         onError={(e) => {e.target.src = 'https://via.placeholder.com/300?text=Image+Error'}} 
+                    />
                     <div className="absolute top-2 right-2 bg-black/70 backdrop-blur text-[10px] font-bold px-2 py-1 rounded text-white border border-white/10">
                       {c.timestamp}
                     </div>
-                    {c.type === 'admin-post' && (
-                      <div className="absolute top-2 left-2 bg-neon-500 text-black text-[10px] font-bold px-2 py-1 rounded">ADMIN</div>
-                    )}
                   </div>
 
                   {/* Content Area */}
@@ -375,13 +404,13 @@ function App() {
                     </div>
 
                     <p className="text-sm text-slate-400 mb-4 line-clamp-3">
-                      {c.type === 'admin-post' ? c.note : `Location reported by ${c.user.firstName}. Action pending.`}
+                      {c.type === 'admin-post' ? c.note : `Location reported by ${c.user.firstName}.`}
                     </p>
 
                     {/* Actions */}
                     <div className="flex items-center justify-between pt-4 border-t border-white/5">
                         <button 
-                          onClick={() => c.location && window.open(`http://maps.google.com/maps?q=${c.location.lat},${c.location.lng}`)}
+                          onClick={() => c.location && window.open(`http://maps.google.com/maps?q=$?q=${c.location.lat},${c.location.lng}`)}
                           className="text-xs font-bold text-neon-400 hover:text-white flex items-center gap-1 transition-colors uppercase tracking-wider"
                         >
                           View Map ↗
